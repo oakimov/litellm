@@ -1687,8 +1687,6 @@ def test_tool_search_usage_tracking():
     assert usage.server_tool_use.tool_search_requests == 2
 
 
-
-
 def test_defer_loading_preserved_in_transformation():
     """Test that defer_loading parameter is preserved when transforming tools"""
     config = AnthropicConfig()
@@ -14489,3 +14487,16 @@ def test_json_tool_answer_after_prose_and_thinking_stays_one_parseable_message()
     ]
     assert [item.type for item in output] == ["reasoning", "message"]
     assert json.loads(output[1].content[0].text) == answer
+
+
+@pytest.mark.parametrize("tool_type", ["function", "custom"])
+def test_map_tools_skips_a_tool_missing_its_function_key_and_maps_the_rest(tool_type: str) -> None:
+    valid_tool: Final = {
+        "type": "function",
+        "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}},
+    }
+
+    mapped, mcp_servers = AnthropicConfig()._map_tools([{"type": tool_type, "name": "broken"}, valid_tool])
+
+    assert [tool["name"] for tool in mapped] == ["get_weather"]
+    assert mcp_servers == []

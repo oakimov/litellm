@@ -169,3 +169,36 @@ def test_parse_tool_call_arguments_repair_warning_redacts_arguments_when_message
     assert result == {"patient": "Jane Doe"}
     assert f"Original ({len(arguments)} chars): {REDACTED_BY_LITELLM}" in caplog.text
     assert "Jane Doe" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ('{"cmd": "echo hi', {"cmd": "echo hi"}),
+        ('{"cmd": "echo hi\\', {"cmd": "echo hi"}),
+        ('{"items": ["a", "b', {"items": ["a", "b"]}),
+        ('{"cmd": "line1\nline2', {"cmd": "line1\nline2"}),
+    ],
+    ids=["open_string", "dangling_escape", "open_string_in_array", "open_string_with_raw_newline"],
+)
+def test_parse_tool_call_arguments_closes_a_string_cut_off_mid_value(raw: str, expected: dict[str, object]) -> None:
+    assert parse_tool_call_arguments(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ('{"cmd": "cat <<EOF\nhi\nEOF"}', {"cmd": "cat <<EOF\nhi\nEOF"}),
+        ('{"cmd": "a\r\nb"}', {"cmd": "a\r\nb"}),
+        ('{\n  "a": 1,\n  "b": "x"\n}', {"a": 1, "b": "x"}),
+    ],
+    ids=["newline_in_string", "crlf_in_string", "newlines_between_tokens"],
+)
+def test_parse_tool_call_arguments_accepts_raw_newlines_inside_string_values(
+    raw: str, expected: dict[str, object]
+) -> None:
+    assert parse_tool_call_arguments(raw) == expected
+
+
+def test_parse_tool_call_arguments_keeps_an_escaped_quote_inside_a_cut_off_string() -> None:
+    assert parse_tool_call_arguments('{"cmd": "say \\"hi') == {"cmd": 'say "hi'}

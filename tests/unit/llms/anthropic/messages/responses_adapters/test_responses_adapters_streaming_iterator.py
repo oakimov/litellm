@@ -40,6 +40,7 @@ from litellm.llms.anthropic.messages.native.utils import INCOMPLETE_STREAM_ERROR
 from litellm.llms.anthropic.messages.responses_adapters.streaming_iterator import (
     AnthropicResponsesSSEByteStream,
     AnthropicResponsesStreamWrapper,
+    estimate_anthropic_input_tokens,
 )
 from litellm.llms.openai.responses.transformation import OpenAIResponsesAPIConfig
 from litellm.responses.litellm_completion_transformation.streaming_iterator import LiteLLMCompletionStreamingIterator
@@ -2404,3 +2405,34 @@ async def test_streamed_messages_on_the_responses_bridge_priced_per_second_repor
     assert any(b"144" in frame for frame in frames)
     assert "response_cost" not in at_open
     assert "callback_duration_ms" not in at_open
+
+
+@pytest.mark.parametrize("estimate, expected_input_tokens", [(42, 42), (None, 0)])
+def test_message_start_reports_the_estimated_input_tokens(estimate: int | None, expected_input_tokens: int) -> None:
+    wrapper = AnthropicResponsesStreamWrapper(responses_stream=None, model="m", estimated_input_tokens=estimate)
+
+    wrapper._process_event({"type": "response.created"})
+
+    assert wrapper._chunk_queue[0]["message"]["usage"]["input_tokens"] == expected_input_tokens
+
+
+def test_estimate_anthropic_input_tokens_counts_every_part_of_the_request() -> None:
+    user_message: Final = {"role": "user", "content": "hi"}
+    long_text: Final = "word " * 400
+    baseline: Final = estimate_anthropic_input_tokens(messages=[user_message], system=None, tools=None)
+
+    assert estimate_anthropic_input_tokens(messages=[], system=None, tools=None) == 0
+    assert estimate_anthropic_input_tokens(messages=[user_message], system=long_text, tools=None) > baseline
+    assert estimate_anthropic_input_tokens(messages=[user_message], system=None, tools=[{"name": long_text}]) > baseline
+    assert (
+        estimate_anthropic_input_tokens(
+            messages=[user_message, {"role": "user", "content": [{"type": "tool_result", "content": long_text}]}],
+            system=None,
+            tools=None,
+        )
+        > baseline
+    )
+    assert (
+        estimate_anthropic_input_tokens(messages=[{"role": "user", "content": long_text}], system=None, tools=None)
+        >= len(long_text) // 4
+    )

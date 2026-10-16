@@ -9983,7 +9983,7 @@ def test_parse_tool_call_arguments_malformed_json():
 
     with pytest.raises(ValueError, match="Failed to parse tool call arguments for tool 'load_skill") as exc_info:
         parse_tool_call_arguments(
-            '{"skill_name": "pptx',
+            '{"skill_name": pptx',
             tool_name="load_skill",
             context="Anthropic tool invoke",
         )
@@ -9991,8 +9991,8 @@ def test_parse_tool_call_arguments_malformed_json():
     error_msg = str(exc_info.value)
     assert "load_skill" in error_msg
     assert "Anthropic tool invoke" in error_msg
-    assert '{"skill_name": "pptx' in error_msg
-    assert "Unterminated string" in error_msg
+    assert '{"skill_name": pptx' in error_msg
+    assert "Expecting value" in error_msg
 
 
 def test_convert_to_anthropic_tool_invoke_malformed_json():
@@ -10061,13 +10061,12 @@ def test_attempt_json_repair_trailing_comma():
     assert result == {"a": 1, "b": 2}
 
 
-def test_attempt_json_repair_returns_none_for_unterminated_string():
-    """Cannot repair an unterminated string — returns None."""
+def test_attempt_json_repair_closes_unterminated_string():
     from litellm.litellm_core_utils.prompt_templates.tool_call_json_repair import (
         _attempt_json_repair,
     )
 
-    assert _attempt_json_repair('{"key": "incomplete value') is None
+    assert _attempt_json_repair('{"key": "incomplete value') == {"key": "incomplete value"}
 
 
 def test_attempt_json_repair_returns_none_for_valid_json():
@@ -10152,7 +10151,7 @@ def test_parse_tool_call_arguments_still_raises_for_unrepairable():
 
     with pytest.raises(ValueError, match="Failed to parse tool call arguments for tool 'test_tool") as exc_info:
         parse_tool_call_arguments(
-            '{"key": "unterminated',
+            '{"key": unquoted',
             tool_name="test_tool",
             context="test context",
         )

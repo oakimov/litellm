@@ -1943,6 +1943,8 @@ class AnthropicConfig(AnthropicModelInfo, BaseConfig):
                             mcp_servers.append(nested_mcp)
             elif "input_schema" in tool:  # assume in anthropic format
                 anthropic_tools.append(tool)
+            elif "function" not in tool and tool["type"] in ("function", "custom"):
+                litellm.verbose_logger.error("_map_tools: skipping a function tool without a 'function' key")
             else:  # assume openai tool call
                 new_tool, mcp_server_tool = self._map_tool_helper(tool)
 
