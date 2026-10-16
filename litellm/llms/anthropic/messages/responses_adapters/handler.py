@@ -82,7 +82,7 @@ from ..utils import (
     thinking_off_switch,
     unset_reasoning_effort,
 )
-from .streaming_iterator import AnthropicResponsesStreamWrapper
+from .streaming_iterator import AnthropicResponsesStreamWrapper, estimate_anthropic_input_tokens
 from .transformation import LiteLLMAnthropicToResponsesAPIAdapter
 
 AnthropicRequestMessages: TypeAlias = list[AllAnthropicMessageValues] | list[dict[str, object]]
@@ -962,6 +962,9 @@ class LiteLLMMessagesToResponsesAPIHandler:
         )
 
         if stream:
+            estimated_input_tokens: Final = estimate_anthropic_input_tokens(
+                messages=messages, system=system, tools=tools
+            )
             wrapper: Final = AnthropicResponsesStreamWrapper(
                 responses_stream=result,
                 model=local_model_name(model, kwargs.get("custom_llm_provider")),
@@ -969,6 +972,7 @@ class LiteLLMMessagesToResponsesAPIHandler:
                 safeguards_evaluator=safeguards_evaluator,
                 applied_edits=polyfill_result.applied_edits_for_response() if polyfill_result else None,
                 tool_search_name=tool_search_name,
+                estimated_input_tokens=estimated_input_tokens,
             )
             return wrapper.async_anthropic_sse_wrapper()
 
@@ -1085,12 +1089,16 @@ class LiteLLMMessagesToResponsesAPIHandler:
         )
 
         if stream:
+            estimated_input_tokens: Final = estimate_anthropic_input_tokens(
+                messages=messages, system=system, tools=tools
+            )
             wrapper: Final = AnthropicResponsesStreamWrapper(
                 responses_stream=result,
                 model=local_model_name(model, kwargs.get("custom_llm_provider")),
                 litellm_logging_obj=litellm_logging_obj_from_kwargs(responses_kwargs),
                 applied_edits=polyfill_result.applied_edits_for_response() if polyfill_result else None,
                 tool_search_name=tool_search_name,
+                estimated_input_tokens=estimated_input_tokens,
             )
             return wrapper.anthropic_sse_wrapper()
 

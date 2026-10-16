@@ -13244,3 +13244,16 @@ def test_advisor_iteration_is_billed_for_its_own_counts_whatever_else_the_entry_
         )
 
     assert cost({**advisor, "iterations": [nested]}) == cost(advisor) > 0
+
+
+@pytest.mark.parametrize("tool_type", ["function", "custom"])
+def test_map_tools_skips_a_tool_missing_its_function_key_and_maps_the_rest(tool_type: str) -> None:
+    valid_tool: Final = {
+        "type": "function",
+        "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}},
+    }
+
+    mapped, mcp_servers = AnthropicConfig()._map_tools([{"type": tool_type, "name": "broken"}, valid_tool])
+
+    assert [tool["name"] for tool in mapped] == ["get_weather"]
+    assert mcp_servers == []

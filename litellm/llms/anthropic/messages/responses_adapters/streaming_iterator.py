@@ -3,9 +3,11 @@
 import asyncio
 import hashlib
 import json
+import math
 import threading
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Iterator, Mapping, Sequence
+from itertools import chain
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
 import anyio
@@ -15,7 +17,7 @@ from litellm import verbose_logger
 from litellm._logging import redact_internal_details_from_client_message
 from litellm._uuid import uuid
 from litellm.exceptions import APIError, MidStreamFallbackError
-from litellm.litellm_core_utils.core_helpers import as_str_mapping, has_attributes, iter_items
+from litellm.litellm_core_utils.core_helpers import as_object_list, as_str_mapping, has_attributes, iter_items
 from litellm.litellm_core_utils.prompt_templates.reasoning_utils import (
     encrypted_reasoning_signature,
 )
@@ -153,6 +155,38 @@ class _RecordsRelayedReasoning(Protocol):
     def record_relayed_reasoning(self, reasoning: str) -> None: ...
 
 
+def _json_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _tool_result_texts(content: object) -> tuple[str, ...]:
+    blocks: Final = map(as_str_mapping, as_object_list(content) or ())
+    return tuple(_json_text(block.get("content")) for block in blocks if block and block.get("type") == "tool_result")
+
+
+def _message_texts(message: object) -> tuple[str, ...]:
+    fields: Final = as_str_mapping(message)
+    if fields is None:
+        return (_json_text(message),)
+    content: Final = fields.get("content")
+    thinking: Final = as_str_mapping(fields.get("thinking")) or {}
+    thinking_text: Final = thinking.get("thinking") or thinking.get("text")
+    return (_json_text(content), *((str(thinking_text),) if thinking_text else ()), *_tool_result_texts(content))
+
+
+def estimate_anthropic_input_tokens(messages: object, system: object, tools: object) -> int:
+    parts: Final = (
+        *((_json_text(system),) if system is not None else ()),
+        *chain.from_iterable(map(_message_texts, as_object_list(messages) or ())),
+        *((_json_text(tools),) if tools else ()),
+    )
+    return math.ceil(len("\n".join(parts)) / 4)
+
+
 class AnthropicResponsesStreamWrapper:
     """
     Wraps a Responses API streaming iterator and re-emits events in Anthropic SSE format.
@@ -179,6 +213,7 @@ class AnthropicResponsesStreamWrapper:
         safeguards_evaluator: "SafeguardsEvaluator | None" = None,
         applied_edits: Sequence[AppliedEdit] | None = None,
         tool_search_name: str | None = None,
+        estimated_input_tokens: int | None = None,
     ) -> None:
         self.responses_stream = responses_stream
         self._tool_search_name: Final = tool_search_name
@@ -186,6 +221,7 @@ class AnthropicResponsesStreamWrapper:
         self.model = model
         self.litellm_logging_obj = litellm_logging_obj
         self.safeguards_evaluator: Final = safeguards_evaluator
+        self._estimated_input_tokens: Final = estimated_input_tokens
         self._message_id: str = f"msg_{uuid.uuid4()}"
         if litellm_logging_obj is not None:
             litellm_logging_obj.record_streamed_anthropic_message_id(self._message_id)
@@ -224,7 +260,7 @@ class AnthropicResponsesStreamWrapper:
                 "stop_reason": None,
                 "stop_sequence": None,
                 "usage": {
-                    "input_tokens": 0,
+                    "input_tokens": self._estimated_input_tokens or 0,
                     "output_tokens": 0,
                     "cache_creation_input_tokens": 0,
                     "cache_read_input_tokens": 0,

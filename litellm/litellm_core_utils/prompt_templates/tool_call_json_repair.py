@@ -1,4 +1,8 @@
 import json
+import re
+from dataclasses import dataclass
+from functools import reduce
+from types import MappingProxyType
 from typing import Final
 
 from pydantic import TypeAdapter
@@ -20,62 +24,75 @@ def _logged_arguments(arguments: str) -> str:
     return f"{arguments[:_ARGUMENT_PREVIEW_CHARS]}..."
 
 
+_JSON_TOKEN: Final = re.compile(r'"(?:\\.|[^"\\])*("?)|[\[\]{}]', re.DOTALL)
+_JSON_STRING_PART: Final = re.compile(r'"(?:\\.|[^"\\])*"?', re.DOTALL)
+_STRING_ESCAPABLE: Final = re.compile(r"\\.|[\n\r]", re.DOTALL)
+_BRACKET_CLOSERS: Final = MappingProxyType({"{": "}", "[": "]"})
+_RAW_LINE_BREAKS: Final = MappingProxyType({"\n": "\\n", "\r": "\\r"})
+
+
+@dataclass(frozen=True, slots=True)
+class _JsonStructure:
+    closers: tuple[str, ...]
+    open_string: bool
+    dangling_escape: bool
+
+
+def _track_bracket(closers: tuple[str, ...], bracket: str) -> tuple[str, ...]:
+    if bracket in _BRACKET_CLOSERS:
+        return (*closers, _BRACKET_CLOSERS[bracket])
+    return closers[:-1] if closers and closers[-1] == bracket else closers
+
+
+def _json_structure(text: str) -> _JsonStructure:
+    tokens: Final = tuple(_JSON_TOKEN.finditer(text))
+    brackets: Final = (token.group() for token in tokens if not token.group().startswith('"'))
+    closers: Final = reduce(_track_bracket, brackets, ())
+    last: Final = tokens[-1] if tokens else None
+    open_string: Final = last is not None and last.group().startswith('"') and not last.group(1)
+    return _JsonStructure(
+        closers=closers,
+        open_string=open_string,
+        dangling_escape=open_string and last is not None and last.end() < len(text),
+    )
+
+
+def _repair_candidate(stripped: str) -> str | None:
+    structure: Final = _json_structure(stripped)
+    if structure.open_string:
+        body: Final = stripped[:-1] if structure.dangling_escape else stripped
+        return f'{body}"' + "".join(reversed(structure.closers))
+    if not structure.closers:
+        return None
+    return stripped.rstrip(",") + "".join(reversed(structure.closers))
+
+
 def _attempt_json_repair(s: str) -> object | None:
     """
     Attempt to repair truncated JSON produced by LLM tool calls.
 
     Handles the most common truncation patterns where the model generates
-    valid JSON that is cut short (missing closing brackets/braces).
+    valid JSON that is cut short (an open string or missing closing brackets/braces).
 
     Returns the parsed value on success, or None if repair fails.
     """
-    import json
-
     stripped: Final = s.rstrip()
-    if not stripped:
+    candidate: Final = _repair_candidate(stripped) if stripped else None
+    if candidate is None:
         return None
-
-    # Track the stack of unmatched openers to respect nesting order
-    opener_stack: Final[list[str]] = []
-    in_string = False
-    escape_next = False
-
-    for ch in stripped:
-        if escape_next:
-            escape_next = False
-            continue
-        if ch == "\\":
-            if in_string:
-                escape_next = True
-            continue
-        if ch == '"':
-            in_string = not in_string
-            continue
-        if in_string:
-            continue
-        if ch == "{":
-            opener_stack.append("}")
-        elif ch == "[":
-            opener_stack.append("]")
-        elif ch in ("}", "]"):
-            if opener_stack and opener_stack[-1] == ch:
-                opener_stack.pop()
-
-    if not opener_stack:
-        return None
-
-    # Remove trailing comma before we close brackets
-    candidate = stripped.rstrip(",")
-
-    # Close in reverse order of opening (respects nesting)
-    candidate += "".join(reversed(opener_stack))
-
     try:
         return _DECODED_JSON.validate_python(json.loads(candidate))
     except json.JSONDecodeError:
-        pass
+        return None
 
-    return None
+
+def _escape_raw_newlines_in_string(match: re.Match[str]) -> str:
+    return _STRING_ESCAPABLE.sub(lambda part: _RAW_LINE_BREAKS.get(part.group(), part.group()), match.group())
+
+
+def _escape_raw_newlines_in_json(s: str) -> str:
+    """Escape raw newline/CR chars that appear inside JSON string values."""
+    return _JSON_STRING_PART.sub(_escape_raw_newlines_in_string, s)
 
 
 def parse_tool_call_arguments(
@@ -109,10 +126,12 @@ def parse_tool_call_arguments(
     if not arguments or not arguments.strip():
         return {}
 
+    escaped: Final = _escape_raw_newlines_in_json(arguments)
+
     try:
-        return _DECODED_JSON.validate_python(json.loads(arguments))
+        return _DECODED_JSON.validate_python(json.loads(escaped))
     except json.JSONDecodeError as original_error:
-        repaired: Final = _attempt_json_repair(arguments)
+        repaired: Final = _attempt_json_repair(escaped)
         if repaired is not None:
             verbose_logger.warning(
                 "Repaired truncated tool call arguments for tool '%s' (%s). Original (%d chars): %s",
